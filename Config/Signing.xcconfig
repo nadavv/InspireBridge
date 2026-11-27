@@ -1,0 +1,6 @@
+// Shared build settings. Do not put your Team ID here.
+// Copy Local.xcconfig.example to Local.xcconfig (git-ignored) and set your own values.
+BUNDLE_ID_PREFIX = io.github.nadavv
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"
