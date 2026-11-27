@@ -11,8 +11,19 @@ final class BikeCentral: NSObject {
         case connected(String)
     }
 
+    /// Every advertising device seen while scanning, for the diagnostics screen.
+    struct NearbyDevice: Identifiable {
+        let id: UUID
+        let localName: String?
+        let gapName: String?
+        let services: [String]
+        let rssi: Int
+        let lastSeen: Date
+    }
+
     var onState: ((State) -> Void)?
     var onSample: ((InspireSample) -> Void)?
+    var onDiscovered: ((NearbyDevice) -> Void)?
 
     private var central: CBCentralManager!
     private var bike: CBPeripheral?
@@ -27,7 +38,10 @@ final class BikeCentral: NSObject {
         onState?(.searching)
         // The bike does not advertise its custom service UUID reliably, so scan for
         // everything and filter on the name, like qdomyos-zwift does.
-        central.scanForPeripherals(withServices: nil, options: nil)
+        // Allow duplicates: the name can arrive in a later scan response, and without
+        // duplicates iOS may report the bike only once, before its name is known.
+        central.scanForPeripherals(withServices: nil,
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
     }
 
     private func name(of peripheral: CBPeripheral) -> String {
@@ -47,7 +61,12 @@ extension BikeCentral: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name
+        let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let services = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        onDiscovered?(NearbyDevice(id: peripheral.identifier, localName: localName, gapName: peripheral.name,
+                                   services: services.map(\.uuidString), rssi: RSSI.intValue, lastSeen: Date()))
+
+        let advertisedName = localName ?? peripheral.name
         guard bike == nil, InspireProtocol.isInspireName(advertisedName) else { return }
         central.stopScan()
         bike = peripheral

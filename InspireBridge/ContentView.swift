@@ -3,12 +3,17 @@ import SwiftUI
 struct ContentView: View {
     @Environment(RideModel.self) private var model
     @State private var showSettings = false
+    @State private var showNearby = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     statusRow
+                    if !isBikeConnected {
+                        Button("Can't find your bike? Show nearby Bluetooth devices") { showNearby = true }
+                            .font(.footnote)
+                    }
                     metricsGrid
                     if model.isRiding, let start = model.rideStart {
                         totals(since: start)
@@ -26,6 +31,7 @@ struct ContentView: View {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $showNearby) { NearbyDevicesView() }
         }
     }
 
@@ -126,6 +132,38 @@ private struct MetricTile: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// Diagnostics: everything the iPhone hears while searching, strongest signal first.
+private struct NearbyDevicesView: View {
+    @Environment(RideModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(model.nearbyDevices.values.sorted { $0.rssi > $1.rssi }) { device in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(device.localName ?? device.gapName ?? "(no name)").font(.headline)
+                            Text("advertised: \(device.localName ?? "-")   device: \(device.gapName ?? "-")")
+                            Text("services: \(device.services.isEmpty ? "-" : device.services.joined(separator: ", "))")
+                            Text("signal: \(device.rssi) dBm   seen \(device.lastSeen.formatted(date: .omitted, time: .standard))")
+                        }
+                        .font(.caption)
+                        .textSelection(.enabled)
+                    }
+                } footer: {
+                    Text("Pedal so the bike is awake, then hold the phone next to it. The bike is usually the entry with the strongest signal (the number closest to 0).")
+                }
+            }
+            .overlay {
+                if model.nearbyDevices.isEmpty { Text("Nothing heard yet…").foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Nearby devices")
+            .toolbar { Button("Done") { dismiss() } }
+        }
     }
 }
 

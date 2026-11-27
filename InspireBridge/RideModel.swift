@@ -22,6 +22,7 @@ final class RideModel {
     private(set) var bikeState: BikeCentral.State = .searching
     private(set) var appConnected = false
     private(set) var healthMessage: String?
+    private(set) var nearbyDevices: [UUID: BikeCentral.NearbyDevice] = [:]
 
     var weightKg: Double {
         didSet { UserDefaults.standard.set(weightKg, forKey: "weightKg") }
@@ -51,6 +52,7 @@ final class RideModel {
             if case .connected = state {} else { self?.clearLiveMetrics() }
         }
         bike.onSample = { [weak self] sample in self?.ingest(sample, at: Date()) }
+        bike.onDiscovered = { [weak self] device in self?.nearbyDevices[device.id] = device }
         ftms.onSubscribersChanged = { [weak self] connected in self?.appConnected = connected }
         ftms.dataProvider = { [weak self] in
             guard let self else { return BroadcastData(speedKmh: 0, cadence: 0, resistance: 0, watts: 0,
