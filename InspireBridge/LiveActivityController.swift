@@ -3,6 +3,10 @@ import Foundation
 
 /// Lock screen + Dynamic Island for the running ride.
 final class LiveActivityController {
+    /// If no update arrives for this long, iOS marks the activity stale and the
+    /// widget stops its timer (see RideTimeText).
+    static let staleAfter: TimeInterval = 120
+
     private var activity: Activity<RideAttributes>?
     private var lastUpdate = Date.distantPast
 
@@ -15,20 +19,24 @@ final class LiveActivityController {
     func start(at date: Date, state: RideAttributes.ContentState) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         activity = try? Activity.request(attributes: RideAttributes(startDate: date),
-                                         content: .init(state: state, staleDate: nil))
+                                         content: Self.content(state))
     }
 
     /// Throttled to one update every 2 seconds.
     func update(_ state: RideAttributes.ContentState) {
         guard let activity, Date().timeIntervalSince(lastUpdate) >= 2 else { return }
         lastUpdate = Date()
-        Task { await activity.update(.init(state: state, staleDate: nil)) }
+        Task { await activity.update(Self.content(state)) }
     }
 
     /// Ends the ride's activity and removes it from the lock screen right away.
     func end(_ state: RideAttributes.ContentState) {
         activity = nil
         Task { await Self.endAll(state: state) }
+    }
+
+    private static func content(_ state: RideAttributes.ContentState) -> ActivityContent<RideAttributes.ContentState> {
+        ActivityContent(state: state, staleDate: state.updatedAt.addingTimeInterval(staleAfter))
     }
 
     /// Ends every activity this app owns, including ones from earlier runs.

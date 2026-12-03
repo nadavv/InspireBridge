@@ -8,6 +8,8 @@ final class HealthRecorder {
     private var lastFlush: Date?
 
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
+    /// True between a successful `start` and `finish`.
+    var isRecording: Bool { builder != nil }
 
     private var shareTypes: Set<HKSampleType> {
         [

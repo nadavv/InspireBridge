@@ -6,6 +6,10 @@ import Observation
 @MainActor
 @Observable
 final class RideModel {
+    /// With no packet from the bike for this long, live values drop to zero so a
+    /// stale reading is never shown or sent to Zwift (same 3 s as qdomyos-zwift).
+    static let dataTimeout: TimeInterval = 3
+
     // Live metrics
     private(set) var cadence = 0
     private(set) var resistance = 0
@@ -28,10 +32,11 @@ final class RideModel {
         didSet { UserDefaults.standard.set(weightKg, forKey: "weightKg") }
     }
 
-    @ObservationIgnored private let bike = BikeCentral()
-    @ObservationIgnored private let ftms = FTMSPeripheral()
+    @ObservationIgnored private let bike: BikeCentral?
+    @ObservationIgnored private let ftms: FTMSPeripheral?
     @ObservationIgnored private let health = HealthRecorder()
-    @ObservationIgnored private let liveActivity = LiveActivityController()
+    @ObservationIgnored private let liveActivity: LiveActivityController?
+    @ObservationIgnored private var watchdog: Timer?
 
     // Crank data for Cycling Power (same approach as qdomyos-zwift inspirebike.cpp).
     @ObservationIgnored private var crankRevolutions: UInt16 = 0
@@ -42,23 +47,34 @@ final class RideModel {
     @ObservationIgnored private var pendingDistanceKm = 0.0
     @ObservationIgnored private var pendingKcal = 0.0
     @ObservationIgnored private var lastHealthFlush = Date.distantPast
+    /// Health start/finish run one after another, so a quick Start→Stop can't
+    /// finish before the workout has started.
+    @ObservationIgnored private var healthTask: Task<Void, Never>?
 
-    init() {
+    /// `connectHardware: false` is for unit tests: no Bluetooth, no Live Activity.
+    init(connectHardware: Bool = true) {
         let saved = UserDefaults.standard.double(forKey: "weightKg")
         weightKg = saved > 0 ? saved : 75
+        bike = connectHardware ? BikeCentral() : nil
+        ftms = connectHardware ? FTMSPeripheral() : nil
+        liveActivity = connectHardware ? LiveActivityController() : nil
+        guard connectHardware else { return }
 
-        bike.onState = { [weak self] state in
+        bike?.onState = { [weak self] state in
             self?.bikeState = state
             if case .connected = state {} else { self?.clearLiveMetrics() }
         }
-        bike.onSample = { [weak self] sample in self?.ingest(sample, at: Date()) }
-        bike.onDiscovered = { [weak self] device in self?.nearbyDevices[device.id] = device }
-        ftms.onSubscribersChanged = { [weak self] connected in self?.appConnected = connected }
-        ftms.dataProvider = { [weak self] in
+        bike?.onSample = { [weak self] sample in self?.ingest(sample, at: Date()) }
+        bike?.onDiscovered = { [weak self] device in self?.recordNearby(device) }
+        ftms?.onSubscribersChanged = { [weak self] connected in self?.appConnected = connected }
+        ftms?.dataProvider = { [weak self] in
             guard let self else { return BroadcastData(speedKmh: 0, cadence: 0, resistance: 0, watts: 0,
                                                        crankRevolutions: 0, lastCrankEventTime: 0) }
             return BroadcastData(speedKmh: speedKmh, cadence: cadence, resistance: resistance, watts: watts,
                                  crankRevolutions: crankRevolutions, lastCrankEventTime: lastCrankEventTime)
+        }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkForStaleData(at: Date()) }
         }
     }
 
@@ -79,7 +95,7 @@ final class RideModel {
         }
 
         // Ignore gaps over 3 s (stale data), like the original driver.
-        guard isRiding, deltaMs >= 0, deltaMs <= 3000 else { return }
+        guard isRiding, deltaMs >= 0, deltaMs <= Self.dataTimeout * 1000 else { return }
         let dKm = speedKmh / 3_600_000 * deltaMs
         let dKcal = InspireProtocol.kcal(watts: watts, weightKg: weightKg, deltaMs: deltaMs)
         distanceKm += dKm
@@ -90,14 +106,35 @@ final class RideModel {
         if now.timeIntervalSince(lastHealthFlush) >= 5 {
             flushHealth(at: now)
         }
-        liveActivity.update(activityState)
+        liveActivity?.update(activityState(at: now))
+    }
+
+    /// Called every second. If the bike stopped sending, zero the live values so
+    /// Zwift and the lock screen don't keep showing the last reading.
+    func checkForStaleData(at now: Date) {
+        guard let last = lastSampleAt, now.timeIntervalSince(last) > Self.dataTimeout else { return }
+        if cadence != 0 || watts != 0 || speedKmh != 0 {
+            clearLiveMetrics()
+        }
+        // Keep the Live Activity fresh while the app is alive, so it only goes
+        // stale (frozen timer) if the app itself stops running.
+        if isRiding { liveActivity?.update(activityState(at: now)) }
     }
 
     private func clearLiveMetrics() {
         cadence = 0
         watts = 0
         speedKmh = 0
+        // Keep `resistance`: the knob position is still valid.
         lastSampleAt = nil
+    }
+
+    private func recordNearby(_ device: BikeCentral.NearbyDevice) {
+        // Scanning reports each device many times a second; redraw at most once a second per device.
+        if let previous = nearbyDevices[device.id], device.lastSeen.timeIntervalSince(previous.lastSeen) < 1 {
+            return
+        }
+        nearbyDevices[device.id] = device
     }
 
     private func flushHealth(at now: Date) {
@@ -108,8 +145,9 @@ final class RideModel {
         lastHealthFlush = now
     }
 
-    private var activityState: RideAttributes.ContentState {
-        .init(watts: watts, cadence: cadence, resistance: resistance, speedKmh: speedKmh, distanceKm: distanceKm)
+    private func activityState(at now: Date, endDate: Date? = nil) -> RideAttributes.ContentState {
+        .init(watts: watts, cadence: cadence, resistance: resistance, speedKmh: speedKmh,
+              distanceKm: distanceKm, updatedAt: now, endDate: endDate)
     }
 
     // MARK: Ride control
@@ -128,9 +166,11 @@ final class RideModel {
         pendingKcal = 0
         lastHealthFlush = now
         healthMessage = nil
-        liveActivity.start(at: now, state: activityState)
+        liveActivity?.start(at: now, state: activityState(at: now))
 
-        Task {
+        let previous = healthTask
+        healthTask = Task {
+            await previous?.value
             guard await health.requestAuthorization() else {
                 healthMessage = "Health not available. The ride won't be saved."
                 return
@@ -145,13 +185,23 @@ final class RideModel {
 
     private func stopRide() {
         let now = Date()
-        flushHealth(at: now)
         isRiding = false
-        liveActivity.end(activityState)
-        Task {
+        liveActivity?.end(activityState(at: now, endDate: now))
+
+        let starting = healthTask
+        let lastDistance = pendingDistanceKm
+        let lastKcal = pendingKcal
+        pendingDistanceKm = 0
+        pendingKcal = 0
+        healthTask = Task {
+            // Wait until the workout has really started, then add the final samples and save.
+            await starting?.value
+            guard health.isRecording else { return }
+            health.add(watts: watts, cadence: cadence, speedKmh: speedKmh,
+                       distanceKm: lastDistance, kcal: lastKcal, at: now)
             do {
                 try await health.finish(at: now)
-                if healthMessage == nil { healthMessage = "Ride saved to Health." }
+                healthMessage = "Ride saved to Health."
             } catch {
                 healthMessage = "Couldn't save to Health: \(error.localizedDescription)"
             }
