@@ -19,6 +19,7 @@ struct ContentView: View {
                         totals(since: start)
                     }
                     startStopButton
+                    if let floating = model.floatingStats { floatingStatsCard(floating) }
                     if let message = model.healthMessage {
                         Text(message).font(.footnote).foregroundStyle(.secondary)
                     }
@@ -33,6 +34,30 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $showNearby) { NearbyDevicesView() }
         }
+    }
+
+    private func floatingStatsCard(_ floating: FloatingStats) -> some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 10) {
+            Toggle("Floating stats", isOn: $model.floatingStatsOn).font(.headline)
+            if model.floatingStatsOn {
+                HStack(spacing: 12) {
+                    FloatingStatsPreview(stats: floating)
+                        .frame(width: 144, height: 81)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Opens over YouTube and other apps when you leave this app.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Button("Open now", action: floating.openNow).font(.footnote.bold())
+                    }
+                }
+            }
+            if let message = model.floatingMessage {
+                Text(message).font(.footnote).foregroundStyle(.red)
+            }
+        }
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var statusRow: some View {

@@ -32,6 +32,19 @@ final class RideModel {
         didSet { UserDefaults.standard.set(weightKg, forKey: "weightKg") }
     }
 
+    /// Stats window over other apps. Opens by itself when leaving the app.
+    var floatingStatsOn: Bool {
+        didSet {
+            UserDefaults.standard.set(floatingStatsOn, forKey: "floatingStatsOn")
+            floatingMessage = nil
+            floatingStats?.setEnabled(floatingStatsOn)
+            updateFloatingStats(at: Date())
+        }
+    }
+    private(set) var floatingMessage: String?
+    /// Nil when the device has no Picture in Picture (and in unit tests).
+    @ObservationIgnored let floatingStats: FloatingStats?
+
     @ObservationIgnored private let bike: BikeCentral?
     @ObservationIgnored private let ftms: FTMSPeripheral?
     @ObservationIgnored private let health = HealthRecorder()
@@ -55,6 +68,8 @@ final class RideModel {
     init(connectHardware: Bool = true) {
         let saved = UserDefaults.standard.double(forKey: "weightKg")
         weightKg = saved > 0 ? saved : 75
+        floatingStatsOn = UserDefaults.standard.bool(forKey: "floatingStatsOn")
+        floatingStats = connectHardware && FloatingStats.isSupported ? FloatingStats() : nil
         bike = connectHardware ? BikeCentral() : nil
         ftms = connectHardware ? FTMSPeripheral() : nil
         liveActivity = connectHardware ? LiveActivityController() : nil
@@ -74,8 +89,13 @@ final class RideModel {
                                  crankRevolutions: crankRevolutions, lastCrankEventTime: lastCrankEventTime)
         }
         watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkForStaleData(at: Date()) }
+            MainActor.assumeIsolated {
+                self?.checkForStaleData(at: Date())
+                self?.updateFloatingStats(at: Date())
+            }
         }
+        floatingStats?.onError = { [weak self] message in self?.floatingMessage = message }
+        floatingStats?.setEnabled(floatingStatsOn)
     }
 
     // MARK: Samples
@@ -127,6 +147,12 @@ final class RideModel {
         speedKmh = 0
         // Keep `resistance`: the knob position is still valid.
         lastSampleAt = nil
+    }
+
+    private func updateFloatingStats(at now: Date) {
+        guard floatingStatsOn else { return }
+        let seconds = isRiding ? rideStart.map { max(0, Int(now.timeIntervalSince($0))) } : nil
+        floatingStats?.show(.init(watts: watts, cadence: cadence, resistance: resistance, rideSeconds: seconds))
     }
 
     private func recordNearby(_ device: BikeCentral.NearbyDevice) {
